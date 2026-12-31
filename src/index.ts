@@ -99,6 +99,7 @@ export class NativeSocketClient implements SocketClient {
   private url?: string
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private manuallyClosed = false
+  private activeSocket: WebSocket | null = null
   private hooks: HookRegistry = {
     open: new Set(),
     close: new Set(),
@@ -145,6 +146,7 @@ export class NativeSocketClient implements SocketClient {
       : new SocketConstructor(resolvedUrl)
 
     this.socket.value = socket
+    this.activeSocket = socket
     this.bindEvents(socket)
 
     return socket
@@ -156,6 +158,7 @@ export class NativeSocketClient implements SocketClient {
 
     const socket = this.socket.value
     if (!socket) {
+      this.activeSocket = null
       this.status.value = 'closed'
       return
     }
@@ -165,6 +168,7 @@ export class NativeSocketClient implements SocketClient {
       socket.close(code, reason)
     } else {
       this.status.value = 'closed'
+      this.activeSocket = null
     }
 
     this.socket.value = null
@@ -209,6 +213,10 @@ export class NativeSocketClient implements SocketClient {
 
   private bindEvents (socket: WebSocket): void {
     socket.onopen = event => {
+      if (this.activeSocket !== socket) {
+        return
+      }
+
       this.status.value = 'open'
       this.error.value = null
       this.reconnectAttempt.value = 0
@@ -216,6 +224,10 @@ export class NativeSocketClient implements SocketClient {
     }
 
     socket.onmessage = event => {
+      if (this.activeSocket !== socket) {
+        return
+      }
+
       this.lastMessage.value = event
       const json = parseJson(event.data)
       this.lastJsonMessage.value = json.ok ? json.value : null
@@ -223,12 +235,22 @@ export class NativeSocketClient implements SocketClient {
     }
 
     socket.onerror = event => {
+      if (this.activeSocket !== socket) {
+        return
+      }
+
       this.status.value = 'error'
       this.error.value = event
       this.emit(this.hooks.error, event)
     }
 
     socket.onclose = event => {
+      if (this.activeSocket !== socket) {
+        return
+      }
+
+      this.activeSocket = null
+
       if (this.socket.value === socket) {
         this.socket.value = null
       }
