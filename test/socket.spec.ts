@@ -60,6 +60,19 @@ class FakeWebSocket {
 
 const webSocket = FakeWebSocket as unknown as WebSocketConstructor
 
+class DeferredCloseWebSocket extends FakeWebSocket {
+  close (): void {
+    this.readyState = FakeWebSocket.CLOSING
+  }
+
+  finishClose (): void {
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.(new CloseEvent('close'))
+  }
+}
+
+const deferredWebSocket = DeferredCloseWebSocket as unknown as WebSocketConstructor
+
 describe('vue-native-websocket', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
@@ -259,5 +272,82 @@ describe('vue-native-websocket', () => {
       configurable: true,
       value: originalLocation
     })
+  })
+
+  it('ignores the late close of a replaced socket and keeps the new connection open', () => {
+    vi.useFakeTimers()
+    const onClose = vi.fn()
+    const onReconnect = vi.fn()
+    const client = createSocketClient({
+      url: 'ws://localhost:8080',
+      webSocket: deferredWebSocket,
+      reconnect: true,
+      reconnectAttempts: 2,
+      reconnectDelay: 100,
+      onClose,
+      onReconnect
+    })
+
+    client.connect()
+    const first = FakeWebSocket.instances[0] as DeferredCloseWebSocket
+    first.open()
+
+    client.connect('ws://localhost:8080/alternative')
+    const second = FakeWebSocket.instances[1] as DeferredCloseWebSocket
+    second.open()
+
+    first.finishClose()
+    vi.advanceTimersByTime(500)
+
+    expect(client.status.value).toBe('open')
+    expect(client.socket.value).toBe(second)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onReconnect).not.toHaveBeenCalled()
+    expect(FakeWebSocket.instances).toHaveLength(2)
+  })
+
+  it('keeps the new socket status when a replaced socket closes without reconnect enabled', () => {
+    const onClose = vi.fn()
+    const client = createSocketClient({
+      url: 'ws://localhost:8080',
+      webSocket: deferredWebSocket,
+      onClose
+    })
+
+    client.connect()
+    const first = FakeWebSocket.instances[0] as DeferredCloseWebSocket
+    first.open()
+
+    client.connect('ws://localhost:8080/alternative')
+    const second = FakeWebSocket.instances[1] as DeferredCloseWebSocket
+    second.open()
+
+    first.finishClose()
+
+    expect(client.status.value).toBe('open')
+    expect(client.socket.value).toBe(second)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('still emits onClose when an explicitly disconnected socket finishes closing', () => {
+    const onClose = vi.fn()
+    const client = createSocketClient({
+      url: 'ws://localhost:8080',
+      webSocket: deferredWebSocket,
+      onClose
+    })
+
+    client.connect()
+    const socket = FakeWebSocket.instances[0] as DeferredCloseWebSocket
+    socket.open()
+    client.disconnect()
+
+    expect(client.status.value).toBe('closing')
+    expect(client.socket.value).toBeNull()
+
+    socket.finishClose()
+
+    expect(client.status.value).toBe('closed')
+    expect(onClose).toHaveBeenCalledOnce()
   })
 })
